@@ -196,8 +196,8 @@ pick_highest_v1() {
   if command -v python3 >/dev/null 2>&1; then
     python3 -c '
 import json, re, sys
-tag_re = re.compile(r"^v(1\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)$")
-tgz_re = re.compile(r"^clavue-v1-(1\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)\.tgz$")
+tag_re = re.compile(r"^v([12]\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)$")
+tgz_re = re.compile(r"^clavue-v1-([12]\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)\.tgz$")
 
 def semver_key(v):
     out = []
@@ -244,8 +244,8 @@ if (!raw) process.exit(1);
 raw = raw.replace("][", ",");
 let releases; try { releases = JSON.parse(raw); } catch { process.exit(1); }
 if (!Array.isArray(releases)) process.exit(1);
-const tagRe = /^v(1\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)$/;
-const tgzRe = /^clavue-v1-(1\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)\.tgz$/;
+const tagRe = /^v([12]\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)$/;
+const tgzRe = /^clavue-v1-([12]\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)\.tgz$/;
 const key = (v) => v.split(/[.+-]/).map((p) => parseInt(p, 10) || 0);
 const cmp = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const da = a[i] || 0, db = b[i] || 0; if (da !== db) return da - db; } return 0; };
 let best = null;
@@ -292,7 +292,7 @@ resolve_latest_v1_from_github() {
     else
       all="${all},${inner}"
     fi
-    if printf "%s" "$payload" | grep -qE '"tag_name":[[:space:]]*"v1\.'; then
+    if printf "%s" "$payload" | grep -qE '"tag_name":[[:space:]]*"v[12]\.'; then
       break
     fi
     local count
@@ -397,7 +397,7 @@ main() {
     install_from_npm || exit 1
   fi
 
-  printf '\n%b●%b Available commands after install: clavue, clavue-v1\n' "$C_GREEN" "$C_RESET"
+  printf '\n%b●%b Available commands after install: cla, clavue, clavue-v1, agent, bot, si, ai\n' "$C_GREEN" "$C_RESET"
   clavue --version || true
   clavue-v1 --version || true
   if [[ -n "$SHADOWED_OLD_NODE" ]]; then
@@ -406,7 +406,7 @@ main() {
 
   printf '\n%bNext step:%b\n' "$C_SKY" "$C_RESET"
   printf '  %b❯%b %bRun: clavue%b\n' "$C_VIOLET" "$C_RESET" "$C_BOLD" "$C_RESET"
-  printf '  %bThe same CLI is also: clavue-v1%b\n' "$C_DIM" "$C_RESET"
+  printf '  %bThe same CLI is also: cla, clavue-v1, agent, bot, si, ai%b\n' "$C_DIM" "$C_RESET"
   printf '  First launch opens API setup. Choose %b用克拉维账号开始%b, or %b我有自己的 Key%b. Later, /provider still offers %b自定义 API 配置%b for an API URL, key, and optional model slots.\n' "$C_SKY" "$C_RESET" "$C_AMBER" "$C_RESET" "$C_VIOLET" "$C_RESET"
   printf '  %bYou can reopen setup any time with: clavue provider   (or clavue-v1 provider)%b\n' "$C_DIM" "$C_RESET"
   printf '  %bUpgrade later with: clavue update   (or clavue-v1 update, or re-run this install.sh)%b\n\n' "$C_DIM" "$C_RESET"
