@@ -147,14 +147,28 @@ try:
             continue
         dest = root / f"clavue.model-switch-{version}"
         staging = root / f".staging-model-switch-{os.getpid()}"
-        if staging.exists():
-            shutil.rmtree(staging)
-        shutil.copytree(src, staging)
-        if dest.exists():
-            shutil.rmtree(dest)
-        staging.rename(dest)
-        remember(root, dest)
-        print(f"INSTALLED {dest}")
+        backup = root / f".backup-model-switch-{os.getpid()}"
+        moved = False
+        try:
+            if staging.exists():
+                shutil.rmtree(staging)
+            shutil.copytree(src, staging)
+            if dest.exists():
+                if backup.exists():
+                    shutil.rmtree(backup)
+                dest.rename(backup)
+                moved = True
+            staging.rename(dest)
+            moved = False
+            remember(root, dest)
+            print(f"INSTALLED {dest}")
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            if moved and backup.exists() and not dest.exists():
+                backup.rename(dest)
+            elif backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
     print(f"OK {version}")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
