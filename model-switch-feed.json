@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "extensionId": "clavue.model-switch",
+  "updatedAt": "2026-11-30T03:06:00Z",
+  "latest": {
+    "version": "0.2.0",
+    "releaseDate": "2026-11-30",
+    "channel": "stable",
+    "minVscodeVersion": "1.85.0",
+    "vsixUrl": "https://github.com/mycode699/clavue-public/releases/download/model-switch-v0.2.0/clavue-model-switch-0.2.0.vsix",
+    "sha256": "867d0c30f627e06c64b6bca9b1921dbce773e3ae510ee7e0bba0d78f176b41eb",
+    "mirrorUrls": [
+      "https://raw.githubusercontent.com/mycode699/clavue-public/main/releases/clavue-model-switch-0.2.0.vsix"
+    ],
+    "sizeBytes": 11003,
+    "changelogZh": "模型插件会对照公开清单自己升级，只升不降。Cursor 和 imux 重载窗口后换上新版本。"
+  },
+  "channels": {
+    "stable": {
+      "version": "0.2.0",
+      "releaseDate": "2026-11-30",
+      "channel": "stable",
+      "minVscodeVersion": "1.85.0",
+      "vsixUrl": "https://github.com/mycode699/clavue-public/releases/download/model-switch-v0.2.0/clavue-model-switch-0.2.0.vsix",
+      "sha256": "867d0c30f627e06c64b6bca9b1921dbce773e3ae510ee7e0bba0d78f176b41eb",
+      "mirrorUrls": [
+        "https://raw.githubusercontent.com/mycode699/clavue-public/main/releases/clavue-model-switch-0.2.0.vsix"
+      ],
+      "sizeBytes": 11003,
+      "changelogZh": "模型插件会对照公开清单自己升级，只升不降。Cursor 和 imux 重载窗口后换上新版本。"
+    }
+  }
+}
