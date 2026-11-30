@@ -28,8 +28,24 @@ PUBLIC_API="https://api.github.com/repos/${PUBLIC_REPO}/releases"
 PUBLIC_DOWNLOAD_BASE="https://github.com/${PUBLIC_REPO}/releases/download"
 INSTALL_SOURCE="${CLAVUE_INSTALL_SOURCE:-github}"
 
-# Terminal palette (respects NO_COLOR and non-TTY stdout cleanly)
-if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+# Terminal palette (respects NO_COLOR, Apple_Terminal, and non-TTY stdout cleanly)
+USE_COLOR=0
+USE_TRUECOLOR=""
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]]; then
+  USE_COLOR=1
+  USE_TRUECOLOR=0
+  if [[ "${TERM_PROGRAM:-}" != "Apple_Terminal" ]]; then
+    if [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* || -n "${WT_SESSION:-}" ]]; then
+      USE_TRUECOLOR=1
+    elif [[ "${TERM_PROGRAM:-}" == "iTerm.app" || "${TERM_PROGRAM:-}" == "WezTerm" || "${TERM_PROGRAM:-}" == "ghostty" || "${TERM_PROGRAM:-}" == "vscode" || "${TERM_PROGRAM:-}" == "WarpTerminal" || "${TERM_PROGRAM:-}" == "Alacritty" || "${TERM_PROGRAM:-}" == "Tabby" || "${TERM_PROGRAM:-}" == "Hyper" ]]; then
+      USE_TRUECOLOR=1
+    elif [[ "${TERM:-}" == *direct* || "${TERM:-}" == *kitty* || "${TERM:-}" == *ghostty* || "${TERM:-}" == *alacritty* || "${TERM:-}" == *wezterm* ]]; then
+      USE_TRUECOLOR=1
+    fi
+  fi
+fi
+
+if [[ "$USE_TRUECOLOR" -eq 1 ]]; then
   C_RESET='\033[0m'
   C_BOLD='\033[1m'
   C_DIM='\033[38;2;156;166;180m'
@@ -39,7 +55,16 @@ if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   C_AMBER='\033[38;2;255;193;7m'
   C_RED='\033[38;2;255;107;128m'
   C_VIOLET='\033[38;2;177;185;249m'
-  USE_COLOR=1
+elif [[ "$USE_COLOR" -eq 1 ]]; then
+  C_RESET='\033[0m'
+  C_BOLD='\033[1m'
+  C_DIM='\033[90m'
+  C_SKY='\033[1;36m'
+  C_SILVER='\033[37m'
+  C_GREEN='\033[32m'
+  C_AMBER='\033[33m'
+  C_RED='\033[31m'
+  C_VIOLET='\033[35m'
 else
   C_RESET=''
   C_BOLD=''
@@ -50,11 +75,10 @@ else
   C_AMBER=''
   C_RED=''
   C_VIOLET=''
-  USE_COLOR=0
 fi
 
 print_banner() {
-  if [[ "$USE_COLOR" -eq 1 ]]; then
+  if [[ "${USE_TRUECOLOR:-$USE_COLOR}" -eq 1 ]]; then
     printf '\n'
     printf '  %b\n' '    \033[38;2;193;210;68m▄\033[0m\033[38;2;230;208;60;48;2;217;209;63m▀\033[0m\033[38;2;239;201;56;48;2;238;204;57m▀\033[0m\033[38;2;243;191;54;48;2;243;192;54m▀\033[0m\033[38;2;247;180;51;48;2;248;179;50m▀\033[0m\033[38;2;252;170;48;48;2;253;167;47m▀\033[0m\033[38;2;255;161;46;48;2;255;156;49m▀\033[0m\033[38;2;255;145;54m▄\033[0m'
     printf '  %b   %bclavue%b %b·%b %b克拉维%b\n' '  \033[38;2;118;214;87m▄\033[0m\033[38;2;154;212;78;48;2;130;213;84m▀\033[0m\033[38;2;174;211;73;48;2;148;212;79m▀\033[0m\033[38;2;200;210;67;48;2;174;211;73m▀\033[0m\033[38;2;234;208;59m▀\033[0m\033[38;2;242;193;54m▀\033[0m  \033[38;2;255;148;53m▀\033[0m\033[38;2;255;137;58m▀\033[0m' "$C_SKY" "$C_RESET" "$C_DIM" "$C_RESET" "$C_SILVER" "$C_RESET"
@@ -62,6 +86,9 @@ print_banner() {
     printf '  %b   %bExecution-first · 4-Slot AI Coding Console%b\n' '\033[38;2;81;211;134m▀\033[0m\033[38;2;80;210;135;48;2;70;209;150m▀\033[0m\033[38;2;79;210;137;48;2;67;209;155m▀\033[0m\033[38;2;78;210;139;48;2;63;209;160m▀\033[0m\033[38;2;58;208;169m▄\033[0m  \033[38;2;250;106;138m▀\033[0m\033[38;2;250;106;138;48;2;216;108;197m▀\033[0m\033[38;2;250;106;138;48;2;216;108;197m▀\033[0m\033[38;2;250;106;138m▀\033[0m ' "$C_DIM" "$C_RESET"
     printf '  %b   %bInstaller · GitHub Releases / npm%b\n' '  \033[38;2;58;207;171m▀\033[0m\033[38;2;60;205;179;48;2;63;201;195m▀\033[0m\033[38;2;62;202;191;48;2;65;197;208m▀\033[0m\033[38;2;65;197;208;48;2;68;193;225m▀\033[0m\033[38;2;72;187;248m▄\033[0m\033[38;2;76;170;251m▄\033[0m  \033[38;2;103;126;253m▄\033[0m\033[38;2;118;120;253m▄\033[0m' "$C_DIM" "$C_RESET"
     printf '  %b\n\n' '    \033[38;2;67;194;221m▀\033[0m\033[38;2;70;190;237;48;2;71;187;245m▀\033[0m\033[38;2;73;182;250;48;2;74;179;251m▀\033[0m\033[38;2;76;168;251;48;2;76;167;251m▀\033[0m\033[38;2;79;154;252;48;2;79;155;252m▀\033[0m\033[38;2;83;140;254;48;2;82;144;253m▀\033[0m\033[38;2;92;131;254;48;2;84;134;254m▀\033[0m\033[38;2;106;125;253m▀\033[0m'
+  elif [[ "$USE_COLOR" -eq 1 ]]; then
+    printf '\n  %b◆ clavue · 克拉维%b — %b云起东方 · 龙行代码%b\n' "$C_SKY" "$C_RESET" "$C_VIOLET" "$C_RESET"
+    printf '  %bExecution-first · 4-Slot AI Coding Console%b\n\n' "$C_DIM" "$C_RESET"
   else
     printf 'clavue · 克拉维 — Execution-first · 4-Slot AI Coding Console\n'
   fi
@@ -359,6 +386,68 @@ install_from_github() {
   fi
   npm install -g "$tgz"
   log_ok "Installed ${PACKAGE}@${version} from GitHub"
+  install_go_binary "$version" "$tag" || log_warn "Native clavue-go download skipped; launcher will auto-fetch on first run"
+  return 0
+}
+
+install_go_binary() {
+  local version="${1#v}"
+  local tag="${2:-v${version}}"
+  local os_raw arch_raw go_os go_arch
+  os_raw="$(uname -s 2>/dev/null || true)"
+  arch_raw="$(uname -m 2>/dev/null || true)"
+  case "$os_raw" in
+    Darwin) go_os="darwin" ;;
+    Linux) go_os="linux" ;;
+    *) return 0 ;;
+  esac
+  case "$arch_raw" in
+    arm64|aarch64) go_arch="arm64" ;;
+    x86_64|amd64) go_arch="amd64" ;;
+    *) return 0 ;;
+  esac
+
+  local clavue_home="${CLAVUE_HOME:-$HOME/.clavue}"
+  local bin_dir="${clavue_home}/bin"
+  local target_bin="${bin_dir}/clavue-go"
+  local stamp_file="${bin_dir}/.clavue-go-version"
+  local asset="clavue-go-${go_os}-${go_arch}"
+  local base_url="${CLAVUE_GO_RELEASE_BASE:-${PUBLIC_DOWNLOAD_BASE}/${tag}}"
+  local dl_url="${base_url}/${asset}"
+  local sums_url="${base_url}/SHA256SUMS.txt"
+
+  local tmp_go
+  tmp_go="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf \"$tmp_go\"" RETURN
+  local staged="${tmp_go}/${asset}"
+  local sums_file="${tmp_go}/SHA256SUMS.txt"
+
+  log_step "Fetching native clavue-go ${version} (${go_os}/${go_arch})…"
+  if ! curl -fsSL --max-time 60 -o "$staged" "$dl_url"; then
+    return 1
+  fi
+  if curl -fsSL --max-time 15 -o "$sums_file" "$sums_url" 2>/dev/null; then
+    local expected actual
+    expected="$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$sums_file")"
+    if [[ -n "$expected" ]]; then
+      if command -v shasum >/dev/null 2>&1; then
+        actual="$(shasum -a 256 "$staged" | awk '{ print $1 }')"
+      elif command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "$staged" | awk '{ print $1 }')"
+      fi
+      if [[ -n "${actual:-}" && "$actual" != "$expected" ]]; then
+        log_err "SHA256 checksum mismatch for ${asset}"
+        return 1
+      fi
+    fi
+  fi
+  mkdir -p "$bin_dir"
+  chmod 0755 "$staged"
+  mv -f "$staged" "${target_bin}.tmp"
+  mv -f "${target_bin}.tmp" "$target_bin"
+  printf '%s\n' "$version" > "$stamp_file"
+  log_ok "Installed native clavue-go ${version} → ${target_bin}"
   return 0
 }
 
@@ -377,6 +466,7 @@ install_from_npm() {
   printf '  %bFor one-shot use without a global install, run: npx -y %s@%s%b\n' "$C_DIM" "$PACKAGE" "$version" "$C_RESET"
   npm install -g "${PACKAGE}@${version}"
   log_ok "Installed ${PACKAGE}@${version} globally"
+  install_go_binary "$version" "v${version}" || log_warn "Native clavue-go download skipped; launcher will auto-fetch on first run"
 }
 
 main() {
