@@ -26,6 +26,7 @@ VERSION_INPUT="${1:-${CLAVUE_VERSION:-latest}}"
 PUBLIC_REPO="${CLAVUE_PUBLIC_REPO:-mycode699/clavue-public}"
 PUBLIC_API="https://api.github.com/repos/${PUBLIC_REPO}/releases"
 PUBLIC_DOWNLOAD_BASE="https://github.com/${PUBLIC_REPO}/releases/download"
+FEED_URL="https://www.clavue.com/tui/feed.json"
 INSTALL_SOURCE="${CLAVUE_INSTALL_SOURCE:-github}"
 
 # Terminal palette (respects NO_COLOR, Apple_Terminal, and non-TTY stdout cleanly)
@@ -335,6 +336,75 @@ resolve_latest_v1_from_github() {
   printf "%s" "$all" | pick_highest_v1
 }
 
+extract_semver() {
+  printf '%s' "${1:-}" | sed -nE 's/.*[vV]?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n 1
+}
+
+semver_gt() {
+  local a b
+  a="$(extract_semver "${1:-}")"
+  b="$(extract_semver "${2:-}")"
+  [[ -n "$a" && -n "$b" ]] || return 1
+  awk -v a="$a" -v b="$b" 'BEGIN {
+    split(a, pa, "."); split(b, pb, ".");
+    for (i = 1; i <= 3; i++) {
+      va = pa[i] + 0; vb = pb[i] + 0;
+      if (va > vb) exit 0;
+      if (va < vb) exit 1;
+    }
+    exit 1;
+  }'
+}
+
+detect_installed_version() {
+  local best="" cand_ver=""
+  local user_go="${CLAVUE_HOME:-$HOME/.clavue}/bin/clavue-go"
+  if [[ -x "$user_go" ]]; then
+    cand_ver="$(extract_semver "$("$user_go" --version 2>/dev/null || true)")"
+    if [[ -n "$cand_ver" ]] && { [[ -z "$best" ]] || semver_gt "$cand_ver" "$best"; }; then
+      best="$cand_ver"
+    fi
+  fi
+  if command -v clavue >/dev/null 2>&1; then
+    cand_ver="$(extract_semver "$(clavue --version 2>/dev/null || true)")"
+    if [[ -n "$cand_ver" ]] && { [[ -z "$best" ]] || semver_gt "$cand_ver" "$best"; }; then
+      best="$cand_ver"
+    fi
+  fi
+  printf '%s\n' "$best"
+}
+
+resolve_latest_from_feed() {
+  need_cmd curl
+  local payload version=""
+  payload="$(curl -fsSL --max-time 6 "$FEED_URL" 2>/dev/null || true)"
+  [[ -n "$payload" ]] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    version="$(printf '%s' "$payload" | python3 -c '
+import json, re, sys
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(1)
+v = str(((data or {}).get("latest") or {}).get("version") or "").lstrip("vV").strip()
+if not re.match(r"^\d+\.\d+\.\d+$", v): sys.exit(1)
+print(v)
+' 2>/dev/null || true)"
+  elif command -v node >/dev/null 2>&1; then
+    version="$(printf '%s' "$payload" | node -e '
+const fs = require("fs");
+try {
+  const data = JSON.parse(fs.readFileSync(0, "utf8"));
+  const v = String((data && data.latest && data.latest.version) || "").replace(/^v/i, "").trim();
+  if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1);
+  process.stdout.write(v);
+} catch { process.exit(1); }
+' 2>/dev/null || true)"
+  fi
+  [[ -n "$version" ]] || return 1
+  local tag="v${version}"
+  local url="${PUBLIC_DOWNLOAD_BASE}/${tag}/clavue-v1-${version}.tgz"
+  printf '%s\t%s\t%s\n' "$version" "$tag" "$url"
+}
+
 resolve_version_and_url() {
   if [[ "$VERSION_INPUT" != "latest" ]]; then
     local version="${VERSION_INPUT#v}"
@@ -343,7 +413,93 @@ resolve_version_and_url() {
     printf "%s\t%s\t%s\n" "$version" "$tag" "$url"
     return 0
   fi
-  resolve_latest_v1_from_github
+  local gh_resolved="" feed_resolved=""
+  gh_resolved="$(resolve_latest_v1_from_github 2>/dev/null || true)"
+  feed_resolved="$(resolve_latest_from_feed 2>/dev/null || true)"
+  if [[ -n "$gh_resolved" && -n "$feed_resolved" ]]; then
+    local gh_ver feed_ver
+    IFS=$'\t' read -r gh_ver _ <<<"$gh_resolved"
+    IFS=$'\t' read -r feed_ver _ <<<"$feed_resolved"
+    if semver_gt "$feed_ver" "$gh_ver"; then
+      printf '%s\n' "$feed_resolved"
+    else
+      printf '%s\n' "$gh_resolved"
+    fi
+    return 0
+  elif [[ -n "$gh_resolved" ]]; then
+    printf '%s\n' "$gh_resolved"
+    return 0
+  elif [[ -n "$feed_resolved" ]]; then
+    printf '%s\n' "$feed_resolved"
+    return 0
+  fi
+  return 1
+}
+
+heal_shadowing_binaries() {
+  local target_ver
+  target_ver="$(extract_semver "${1:-}")"
+  [[ -n "$target_ver" ]] || return 0
+  local npm_prefix npm_bin_dir user_go_bin user_go_dir
+  npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+  npm_bin_dir="${npm_prefix:+${npm_prefix}/bin}"
+  user_go_dir="${CLAVUE_HOME:-$HOME/.clavue}/bin"
+  user_go_bin="${user_go_dir}/clavue-go"
+
+  local -a check_dirs=()
+  [[ -d "$HOME/.local/bin" ]] && check_dirs+=("$HOME/.local/bin")
+  local IFS=':'
+  local dir
+  for dir in $PATH; do
+    [[ -n "$dir" && -d "$dir" ]] && check_dirs+=("$dir")
+  done
+  unset IFS
+
+  local seen_dirs="|"
+  local cand name cand_ver dest
+  for dir in "${check_dirs[@]}"; do
+    case "$seen_dirs" in
+      *"|${dir}|"*) continue ;;
+    esac
+    seen_dirs="${seen_dirs}${dir}|"
+    [[ "$dir" == "$user_go_dir" ]] && continue
+    [[ -w "$dir" ]] || continue
+
+    if [[ -e "${dir}/clavue-go" || -L "${dir}/clavue-go" ]]; then
+      if [[ -x "$user_go_bin" ]]; then
+        cand="${dir}/clavue-go"
+        if [[ ! -e "$cand" ]]; then
+          ln -sfn "$user_go_bin" "$cand" && log_ok "Repaired broken symlink ${cand} → ${user_go_bin}" || true
+        else
+          cand_ver="$(extract_semver "$("$cand" --version 2>/dev/null || true)")"
+          if [[ -z "$cand_ver" ]] || semver_gt "$target_ver" "$cand_ver"; then
+            ln -sfn "$user_go_bin" "$cand" && log_ok "Updated shadowing ${cand} (${cand_ver:-unknown}) → ${user_go_bin}" || true
+          fi
+        fi
+      fi
+    fi
+
+    [[ -n "$npm_bin_dir" && "$dir" == "$npm_bin_dir" ]] && continue
+    for name in clavue clavue-v1 cla agent bot si ai; do
+      cand="${dir}/${name}"
+      [[ -e "$cand" || -L "$cand" ]] || continue
+      dest=""
+      if [[ -n "$npm_bin_dir" && -x "${npm_bin_dir}/${name}" ]]; then
+        dest="${npm_bin_dir}/${name}"
+      elif [[ -x "$user_go_bin" ]]; then
+        dest="$user_go_bin"
+      fi
+      [[ -n "$dest" ]] || continue
+      if [[ ! -e "$cand" ]]; then
+        ln -sfn "$dest" "$cand" && log_ok "Repaired broken symlink ${cand} → ${dest}" || true
+        continue
+      fi
+      cand_ver="$(extract_semver "$("$cand" --version 2>/dev/null || true)")"
+      if [[ -z "$cand_ver" ]] || semver_gt "$target_ver" "$cand_ver"; then
+        ln -sfn "$dest" "$cand" && log_ok "Updated shadowing ${cand} (${cand_ver:-unknown}) → ${dest}" || true
+      fi
+    done
+  done
 }
 
 install_from_github() {
@@ -352,6 +508,15 @@ install_from_github() {
   IFS=$'\t' read -r version tag url <<<"$resolved"
   if [[ -z "${version:-}" || -z "${url:-}" ]]; then
     return 1
+  fi
+  if [[ "$VERSION_INPUT" == "latest" ]]; then
+    local installed_ver
+    installed_ver="$(detect_installed_version)"
+    if [[ -n "$installed_ver" ]] && semver_gt "$installed_ver" "$version"; then
+      log_warn "Already at newer version ${installed_ver} (resolved ${version}); skipping downgrade."
+      heal_shadowing_binaries "$installed_ver"
+      return 0
+    fi
   fi
 
   log_step "Installing ${PACKAGE}@${version} from GitHub (${PUBLIC_REPO})…"
@@ -387,6 +552,7 @@ install_from_github() {
   npm install -g "$tgz"
   log_ok "Installed ${PACKAGE}@${version} from GitHub"
   install_go_binary "$version" "$tag" || log_warn "Native clavue-go download skipped; launcher will auto-fetch on first run"
+  heal_shadowing_binaries "$version"
   return 0
 }
 
@@ -452,21 +618,54 @@ install_go_binary() {
 }
 
 install_from_npm() {
-  local version
+  local version="" npm_ver="" feed_meta="" feed_ver=""
   if [[ "$VERSION_INPUT" != "latest" ]]; then
     version="${VERSION_INPUT#v}"
   else
-    version="$(npm view "$PACKAGE" version)"
+    npm_ver="$(npm view "$PACKAGE" version 2>/dev/null || true)"
+    feed_meta="$(resolve_latest_from_feed 2>/dev/null || true)"
+    if [[ -n "$feed_meta" ]]; then
+      IFS=$'\t' read -r feed_ver _ <<<"$feed_meta"
+    fi
+    if [[ -n "$feed_ver" ]] && { [[ -z "$npm_ver" ]] || semver_gt "$feed_ver" "$npm_ver"; }; then
+      version="$feed_ver"
+    else
+      version="$npm_ver"
+    fi
   fi
   if [[ -z "$version" ]]; then
     log_err "Unable to determine the latest ${PACKAGE} version from npm."
     return 1
   fi
+  if [[ "$VERSION_INPUT" == "latest" ]]; then
+    local installed_ver
+    installed_ver="$(detect_installed_version)"
+    if [[ -n "$installed_ver" ]] && semver_gt "$installed_ver" "$version"; then
+      log_warn "Already at newer version ${installed_ver} (npm/feed resolved ${version}); skipping downgrade."
+      heal_shadowing_binaries "$installed_ver"
+      return 0
+    fi
+  fi
   log_step "Installing ${PACKAGE}@${version} globally from npm…"
   printf '  %bFor one-shot use without a global install, run: npx -y %s@%s%b\n' "$C_DIM" "$PACKAGE" "$version" "$C_RESET"
-  npm install -g "${PACKAGE}@${version}"
+  if ! npm install -g "${PACKAGE}@${version}"; then
+    if [[ -n "$npm_ver" && "$npm_ver" != "$version" ]]; then
+      local installed_ver
+      installed_ver="$(detect_installed_version)"
+      if [[ -n "$installed_ver" ]] && semver_gt "$installed_ver" "$npm_ver"; then
+        log_warn "npm mirror version ${npm_ver} is older than installed ${installed_ver}; skipping downgrade."
+        heal_shadowing_binaries "$installed_ver"
+        return 0
+      fi
+      version="$npm_ver"
+      npm install -g "${PACKAGE}@${version}" || return 1
+    else
+      return 1
+    fi
+  fi
   log_ok "Installed ${PACKAGE}@${version} globally"
   install_go_binary "$version" "v${version}" || log_warn "Native clavue-go download skipped; launcher will auto-fetch on first run"
+  heal_shadowing_binaries "$version"
 }
 
 main() {
@@ -487,6 +686,7 @@ main() {
     install_from_npm || exit 1
   fi
 
+  hash -r 2>/dev/null || true
   printf '\n%b●%b Available commands after install: cla, clavue, clavue-v1, agent, bot, si, ai\n' "$C_GREEN" "$C_RESET"
   clavue --version || true
   clavue-v1 --version || true
