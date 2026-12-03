@@ -359,8 +359,15 @@ semver_gt() {
 detect_installed_version() {
   local best="" cand_ver=""
   local user_go="${CLAVUE_HOME:-$HOME/.clavue}/bin/clavue-go"
+  local user_go_exe="${CLAVUE_HOME:-$HOME/.clavue}/bin/clavue-go.exe"
   if [[ -x "$user_go" ]]; then
     cand_ver="$(extract_semver "$("$user_go" --version 2>/dev/null || true)")"
+    if [[ -n "$cand_ver" ]] && { [[ -z "$best" ]] || semver_gt "$cand_ver" "$best"; }; then
+      best="$cand_ver"
+    fi
+  fi
+  if [[ -x "$user_go_exe" ]]; then
+    cand_ver="$(extract_semver "$("$user_go_exe" --version 2>/dev/null || true)")"
     if [[ -n "$cand_ver" ]] && { [[ -z "$best" ]] || semver_gt "$cand_ver" "$best"; }; then
       best="$cand_ver"
     fi
@@ -559,12 +566,13 @@ install_from_github() {
 install_go_binary() {
   local version="${1#v}"
   local tag="${2:-v${version}}"
-  local os_raw arch_raw go_os go_arch
+  local os_raw arch_raw go_os go_arch bin_ext=""
   os_raw="$(uname -s 2>/dev/null || true)"
   arch_raw="$(uname -m 2>/dev/null || true)"
   case "$os_raw" in
     Darwin) go_os="darwin" ;;
     Linux) go_os="linux" ;;
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) go_os="windows"; bin_ext=".exe" ;;
     *) return 0 ;;
   esac
   case "$arch_raw" in
@@ -575,9 +583,9 @@ install_go_binary() {
 
   local clavue_home="${CLAVUE_HOME:-$HOME/.clavue}"
   local bin_dir="${clavue_home}/bin"
-  local target_bin="${bin_dir}/clavue-go"
+  local target_bin="${bin_dir}/clavue-go${bin_ext}"
   local stamp_file="${bin_dir}/.clavue-go-version"
-  local asset="clavue-go-${go_os}-${go_arch}"
+  local asset="clavue-go-${go_os}-${go_arch}${bin_ext}"
   local base_url="${CLAVUE_GO_RELEASE_BASE:-${PUBLIC_DOWNLOAD_BASE}/${tag}}"
   local dl_url="${base_url}/${asset}"
   local sums_url="${base_url}/SHA256SUMS.txt"
@@ -590,26 +598,59 @@ install_go_binary() {
   local sums_file="${tmp_go}/SHA256SUMS.txt"
 
   log_step "Fetching native clavue-go ${version} (${go_os}/${go_arch})…"
+  local expected=""
   if ! curl -fsSL --max-time 60 -o "$staged" "$dl_url"; then
-    return 1
-  fi
-  if curl -fsSL --max-time 15 -o "$sums_file" "$sums_url" 2>/dev/null; then
-    local expected actual
-    expected="$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$sums_file")"
-    if [[ -n "$expected" ]]; then
-      if command -v shasum >/dev/null 2>&1; then
-        actual="$(shasum -a 256 "$staged" | awk '{ print $1 }')"
-      elif command -v sha256sum >/dev/null 2>&1; then
-        actual="$(sha256sum "$staged" | awk '{ print $1 }')"
+    if [[ -z "${CLAVUE_GO_RELEASE_BASE:-}" ]]; then
+      local feed_json="" feed_url="" feed_sha=""
+      feed_json="$(curl -fsSL --max-time 6 "$FEED_URL" 2>/dev/null || true)"
+      if [[ -n "$feed_json" ]] && command -v python3 >/dev/null 2>&1; then
+        read -r feed_url feed_sha < <(printf '%s' "$feed_json" | python3 -c '
+import json, sys
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(0)
+os_name, _, arch_name = sys.argv[1].partition("-")
+for item in (data or {}).get("targets") or []:
+    if isinstance(item, dict) and item.get("os") == os_name and item.get("arch") == arch_name:
+        print(item.get("url") or "", item.get("sha256") or "")
+        break
+' "${go_os}-${go_arch}" 2>/dev/null || true)
+      elif [[ -n "$feed_json" ]] && command -v node >/dev/null 2>&1; then
+        read -r feed_url feed_sha < <(printf '%s' "$feed_json" | node -e '
+const fs = require("fs");
+try {
+  const data = JSON.parse(fs.readFileSync(0, "utf8"));
+  const [osName, archName] = process.argv[1].split("-");
+  const hit = (Array.isArray(data.targets) ? data.targets : []).find((t) => t && t.os === osName && t.arch === archName);
+  if (hit && hit.url) process.stdout.write(String(hit.url) + " " + String(hit.sha256 || ""));
+} catch {}
+' "${go_os}-${go_arch}" 2>/dev/null || true)
       fi
-      if [[ -n "${actual:-}" && "$actual" != "$expected" ]]; then
-        log_err "SHA256 checksum mismatch for ${asset}"
+      if [[ -n "${feed_url:-}" ]] && curl -fsSL --max-time 60 -o "$staged" "$feed_url"; then
+        expected="${feed_sha:-}"
+      else
         return 1
       fi
+    else
+      return 1
+    fi
+  fi
+  if [[ -z "$expected" ]] && curl -fsSL --max-time 15 -o "$sums_file" "$sums_url" 2>/dev/null; then
+    expected="$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$sums_file")"
+  fi
+  if [[ -n "$expected" ]]; then
+    local actual=""
+    if command -v shasum >/dev/null 2>&1; then
+      actual="$(shasum -a 256 "$staged" | awk '{ print $1 }')"
+    elif command -v sha256sum >/dev/null 2>&1; then
+      actual="$(sha256sum "$staged" | awk '{ print $1 }')"
+    fi
+    if [[ -n "${actual:-}" && "$actual" != "$expected" ]]; then
+      log_err "SHA256 checksum mismatch for ${asset}"
+      return 1
     fi
   fi
   mkdir -p "$bin_dir"
-  chmod 0755 "$staged"
+  chmod 0755 "$staged" 2>/dev/null || true
   mv -f "$staged" "${target_bin}.tmp"
   mv -f "${target_bin}.tmp" "$target_bin"
   printf '%s\n' "$version" > "$stamp_file"
