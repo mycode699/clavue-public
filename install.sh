@@ -224,8 +224,8 @@ pick_highest_v1() {
   if command -v python3 >/dev/null 2>&1; then
     python3 -c '
 import json, re, sys
-tag_re = re.compile(r"^v([12]\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)$")
-tgz_re = re.compile(r"^clavue-v1-([12]\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)\.tgz$")
+tag_re = re.compile(r"^v((?:[1-7]|[1-9]\d+)\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)$")
+tgz_re = re.compile(r"^clavue-v1-((?:[1-7]|[1-9]\d+)\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)\.tgz$")
 
 def semver_key(v):
     out = []
@@ -272,8 +272,8 @@ if (!raw) process.exit(1);
 raw = raw.replace("][", ",");
 let releases; try { releases = JSON.parse(raw); } catch { process.exit(1); }
 if (!Array.isArray(releases)) process.exit(1);
-const tagRe = /^v([12]\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)$/;
-const tgzRe = /^clavue-v1-([12]\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)\.tgz$/;
+const tagRe = /^v((?:[1-7]|[1-9]\d+)\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)$/;
+const tgzRe = /^clavue-v1-((?:[1-7]|[1-9]\d+)\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)\.tgz$/;
 const key = (v) => v.split(/[.+-]/).map((p) => parseInt(p, 10) || 0);
 const cmp = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const da = a[i] || 0, db = b[i] || 0; if (da !== db) return da - db; } return 0; };
 let best = null;
@@ -320,7 +320,7 @@ resolve_latest_v1_from_github() {
     else
       all="${all},${inner}"
     fi
-    if printf "%s" "$payload" | grep -qE '"tag_name":[[:space:]]*"v[12]\.'; then
+    if printf "%s" "$payload" | grep -qE '"tag_name":[[:space:]]*"v([1-7]|[1-9][0-9]+)\.'; then
       break
     fi
     local count
@@ -637,6 +637,10 @@ try {
   if [[ -z "$expected" ]] && curl -fsSL --max-time 15 -o "$sums_file" "$sums_url" 2>/dev/null; then
     expected="$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$sums_file")"
   fi
+  if [[ -z "$expected" && "${CLAVUE_INSTALL_REQUIRE_CHECKSUM:-1}" != "0" ]]; then
+    log_err "Checksum verification required for ${asset} (set CLAVUE_INSTALL_REQUIRE_CHECKSUM=0 to bypass)"
+    return 1
+  fi
   if [[ -n "$expected" ]]; then
     local actual=""
     if command -v shasum >/dev/null 2>&1; then
@@ -650,10 +654,23 @@ try {
     fi
   fi
   mkdir -p "$bin_dir"
+  if [[ -f "$target_bin" ]]; then
+    local old_ver="" backup_dir="${clavue_home}/backups"
+    old_ver="$(extract_semver "$("$target_bin" --version 2>/dev/null || true)")"
+    mkdir -p "$backup_dir"
+    cp -f "$target_bin" "${backup_dir}/clavue-go-${old_ver:-prev}-go-$(date +%s)" 2>/dev/null || true
+    # Keep at most 3 newest binary backups
+    local _bk _idx=0
+    for _bk in $(ls -1t "${backup_dir}"/clavue-go-* 2>/dev/null || true); do
+      _idx=$((_idx + 1))
+      if [[ "$_idx" -gt 3 ]]; then rm -f "$_bk" 2>/dev/null || true; fi
+    done
+  fi
   chmod 0755 "$staged" 2>/dev/null || true
   mv -f "$staged" "${target_bin}.tmp"
   mv -f "${target_bin}.tmp" "$target_bin"
   printf '%s\n' "$version" > "$stamp_file"
+  rm -f "${bin_dir}/.clavue-go-pinned"
   log_ok "Installed native clavue-go ${version} → ${target_bin}"
   return 0
 }
