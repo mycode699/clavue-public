@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/mycode699/clavue-public/main/install.sh | bash
 #
 # Pin a version:
-#   curl -fsSL https://github.com/mycode699/clavue-public/releases/download/v2.6.12/install.sh | bash -s -- 2.6.12
+#   curl -fsSL https://github.com/mycode699/clavue-public/releases/download/v2.6.13/install.sh | bash -s -- 2.6.13
 #
 set -euo pipefail
 
