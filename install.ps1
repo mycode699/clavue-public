@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   clavue-v1 zero-Node native Go installer for Windows (amd64 / arm64).
 
@@ -18,6 +18,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 
 # Enforce TLS 1.2 on Windows PowerShell 5.1
 try {
@@ -66,7 +67,7 @@ function Invoke-FetchText([string]$Url, [int]$TimeoutSec = 15) {
   }
   $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
   if ($curl) {
-    $out = & $curl.Source -fsSL --max-time $TimeoutSec --ssl-no-revoke $Url 2>$null
+    $out = & $curl.Source -fsSL --connect-timeout 10 --max-time $TimeoutSec --ssl-no-revoke $Url 2>$null
     if ($LASTEXITCODE -eq 0 -and $out) {
       return ($out -join "`n")
     }
@@ -83,7 +84,7 @@ function Invoke-DownloadFile([string]$Url, [string]$OutFile, [int]$TimeoutSec = 
   }
   $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
   if ($curl) {
-    & $curl.Source -fsSL --max-time $TimeoutSec --ssl-no-revoke -o $OutFile $Url 2>$null
+    & $curl.Source -fsSL --connect-timeout 10 --max-time $TimeoutSec --ssl-no-revoke -o $OutFile $Url 2>$null
     if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile)) {
       return $true
     }
