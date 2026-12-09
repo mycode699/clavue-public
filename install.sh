@@ -12,6 +12,7 @@ set -euo pipefail
 VERSION_INPUT="${1:-${CLAVUE_VERSION:-latest}}"
 PUBLIC_REPO="${CLAVUE_PUBLIC_REPO:-mycode699/clavue-public}"
 PUBLIC_API="https://api.github.com/repos/${PUBLIC_REPO}/releases"
+OFFICIAL_DOWNLOAD_BASE="https://www.clavue.com/tui/download"
 PUBLIC_DOWNLOAD_BASE="https://github.com/${PUBLIC_REPO}/releases/download"
 FEED_URL="https://www.clavue.com/tui/feed.json"
 
@@ -104,7 +105,7 @@ resolve_version() {
   fi
 
   local feed_json="" feed_ver=""
-  feed_json="$(curl -fsSL --max-time 8 "$FEED_URL" 2>/dev/null || true)"
+  feed_json="$(curl -fsSL --connect-timeout 10 --max-time 12 "$FEED_URL" 2>/dev/null || true)"
   if [[ -n "$feed_json" ]]; then
     if command -v python3 >/dev/null 2>&1; then
       feed_ver="$(printf '%s' "$feed_json" | python3 -c '
@@ -125,7 +126,7 @@ if v: print(v)
   fi
 
   local rel_json="" api_ver=""
-  rel_json="$(curl -fsSL --max-time 10 "${PUBLIC_API}?per_page=20" 2>/dev/null || true)"
+  rel_json="$(curl -fsSL --connect-timeout 10 --max-time 12 "${PUBLIC_API}?per_page=20" 2>/dev/null || true)"
   if [[ -n "$rel_json" ]]; then
     if command -v python3 >/dev/null 2>&1; then
       api_ver="$(printf '%s' "$rel_json" | python3 -c '
@@ -208,10 +209,10 @@ main() {
   fi
   local tag="v${version}"
   local asset="clavue-go-${go_os}-${go_arch}${bin_ext}"
-  local base_url="${CLAVUE_GO_RELEASE_BASE:-${PUBLIC_DOWNLOAD_BASE}/${tag}}"
-  base_url="${base_url%/}"
-  local dl_url="${base_url}/${asset}"
-  local sums_url="${base_url}/SHA256SUMS.txt"
+  local custom_base="${CLAVUE_GO_RELEASE_BASE:-}"
+  custom_base="${custom_base%/}"
+  local official_base="${OFFICIAL_DOWNLOAD_BASE}/${tag}"
+  local github_base="${PUBLIC_DOWNLOAD_BASE}/${tag}"
 
   local tmp_dir
   tmp_dir="$(mktemp -d)"
@@ -222,64 +223,79 @@ main() {
 
   log_step "Downloading native clavue-go ${version} (${go_os}/${go_arch})…"
   local expected=""
-  if ! curl -fsSL --max-time 60 -o "$staged" "$dl_url"; then
-    if [[ -z "${CLAVUE_GO_RELEASE_BASE:-}" ]]; then
-      local feed_json="" feed_url="" feed_sha=""
-      feed_json="$(curl -fsSL --max-time 8 "$FEED_URL" 2>/dev/null || true)"
-      if [[ -n "$feed_json" ]] && command -v python3 >/dev/null 2>&1; then
-        read -r feed_url feed_sha < <(printf '%s' "$feed_json" | python3 -c '
+  local downloaded=0
+  local feed_json="" feed_url="" feed_sha=""
+  if [[ -z "$custom_base" ]]; then
+    feed_json="$(curl -fsSL --connect-timeout 10 --max-time 10 "$FEED_URL" 2>/dev/null || true)"
+    if [[ -n "$feed_json" ]] && command -v python3 >/dev/null 2>&1; then
+      read -r feed_url feed_sha < <(printf '%s' "$feed_json" | python3 -c '
 import json, sys
 try: data = json.load(sys.stdin)
 except Exception: sys.exit(0)
+latest_ver = str(((data or {}).get("latest") or {}).get("version") or "").lstrip("vV").strip()
+if latest_ver != sys.argv[2]: sys.exit(0)
 os_name, _, arch_name = sys.argv[1].partition("-")
 for item in (data or {}).get("targets") or []:
     if isinstance(item, dict) and item.get("os") == os_name and item.get("arch") == arch_name:
         print(item.get("url") or "", item.get("sha256") or "")
         break
-' "${go_os}-${go_arch}" 2>/dev/null || true)
-      fi
-      if [[ -n "${feed_url:-}" ]] && curl -fsSL --max-time 60 -o "$staged" "$feed_url"; then
-        expected="${feed_sha:-}"
-      else
-        log_err "Failed to download ${asset} from ${dl_url}"
-        exit 1
-      fi
-    else
-      log_err "Failed to download ${asset} from ${dl_url}"
-      exit 1
+' "${go_os}-${go_arch}" "$version" 2>/dev/null || true)
     fi
   fi
 
-  local file_bytes
-  file_bytes="$(wc -c < "$staged" | tr -d '[:space:]')"
-  if [[ "${file_bytes:-0}" -lt 1024 ]] || is_html_payload "$staged"; then
-    log_err "Downloaded payload for ${asset} is invalid (${file_bytes:-0} bytes or HTML proxy response)."
+  local candidate_urls=()
+  if [[ -n "$custom_base" ]]; then
+    candidate_urls+=("${custom_base}/${asset}")
+  else
+    candidate_urls+=("${official_base}/${asset}")
+    if [[ -n "${feed_url:-}" && "$feed_url" != "${official_base}/${asset}" ]]; then
+      candidate_urls+=("$feed_url")
+    fi
+    if [[ "${github_base}/${asset}" != "${feed_url:-}" ]]; then
+      candidate_urls+=("${github_base}/${asset}")
+    fi
+  fi
+
+  local cand_url=""
+  for cand_url in "${candidate_urls[@]}"; do
+    rm -f "$staged"
+    if curl -fsSL --connect-timeout 10 --max-time 60 -o "$staged" "$cand_url" 2>/dev/null; then
+      local file_bytes
+      file_bytes="$(wc -c < "$staged" | tr -d '[:space:]')"
+      if [[ "${file_bytes:-0}" -ge 1024 ]] && ! is_html_payload "$staged"; then
+        downloaded=1
+        if [[ -n "${feed_sha:-}" && "$cand_url" == "${feed_url:-}" ]]; then
+          expected="$feed_sha"
+        fi
+        break
+      fi
+    fi
+  done
+
+  if [[ "$downloaded" -ne 1 ]]; then
+    log_err "Failed to download valid ${asset} from ${candidate_urls[*]}"
     exit 1
   fi
 
-  if [[ -z "$expected" ]] && curl -fsSL --max-time 25 -o "$sums_file" "$sums_url" 2>/dev/null; then
-    expected="$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "$sums_file")"
-  fi
-  if [[ -z "$expected" && -z "${CLAVUE_GO_RELEASE_BASE:-}" ]]; then
-    local feed_json="" feed_sha_match=""
-    feed_json="$(curl -fsSL --max-time 8 "$FEED_URL" 2>/dev/null || true)"
-    if [[ -n "$feed_json" ]] && command -v python3 >/dev/null 2>&1; then
-      feed_sha_match="$(printf '%s' "$feed_json" | python3 -c '
-import json, sys
-try: data = json.load(sys.stdin)
-except Exception: sys.exit(0)
-want_ver, os_name, arch_name = sys.argv[1:4]
-latest_ver = str(((data or {}).get("latest") or {}).get("version") or "").lstrip("vV").strip()
-if latest_ver != want_ver: sys.exit(0)
-for item in (data or {}).get("targets") or []:
-    if isinstance(item, dict) and item.get("os") == os_name and item.get("arch") == arch_name:
-        print(str(item.get("sha256") or "").strip().lower())
-        break
-' "$version" "$go_os" "$go_arch" 2>/dev/null || true)"
-      if [[ -n "$feed_sha_match" ]]; then
-        expected="$feed_sha_match"
-      fi
+  if [[ -z "$expected" ]]; then
+    local sums_candidates=()
+    if [[ -n "$custom_base" ]]; then
+      sums_candidates+=("${custom_base}/SHA256SUMS.txt")
+    else
+      sums_candidates+=("${official_base}/SHA256SUMS.txt" "${github_base}/SHA256SUMS.txt")
     fi
+    local s_url=""
+    for s_url in "${sums_candidates[@]}"; do
+      if curl -fsSL --connect-timeout 10 --max-time 25 -o "$sums_file" "$s_url" 2>/dev/null; then
+        expected="$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "$sums_file")"
+        if [[ -n "$expected" ]]; then
+          break
+        fi
+      fi
+    done
+  fi
+  if [[ -z "$expected" && -z "$custom_base" && -n "${feed_sha:-}" ]]; then
+    expected="$feed_sha"
   fi
 
   if [[ -z "$expected" && "${CLAVUE_INSTALL_REQUIRE_CHECKSUM:-1}" != "0" ]]; then
