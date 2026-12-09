@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   clavue-v1 zero-Node native Go installer for Windows (amd64 / arm64).
 
@@ -9,7 +9,7 @@
   to the User PATH before any legacy npm shim directory.
 
 .EXAMPLE
-  irm https://raw.githubusercontent.com/mycode699/clavue-public/main/install.ps1 | iex
+  irm https://www.clavue.com/tui/install.ps1 | iex
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +29,7 @@ try {
 
 $PublicRepo = if ($env:CLAVUE_PUBLIC_REPO) { $env:CLAVUE_PUBLIC_REPO } else { 'mycode699/clavue-public' }
 $FeedUrl = 'https://www.clavue.com/tui/feed.json'
+$OfficialDownloadBase = 'https://www.clavue.com/tui/download'
 $DownloadBase = "https://github.com/$PublicRepo/releases/download"
 $ReleasesApi = "https://api.github.com/repos/$PublicRepo/releases?per_page=20"
 
@@ -67,9 +68,13 @@ function Invoke-FetchText([string]$Url, [int]$TimeoutSec = 15) {
   }
   $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
   if ($curl) {
-    $out = & $curl.Source -fsSL --connect-timeout 10 --max-time $TimeoutSec --ssl-no-revoke $Url 2>$null
-    if ($LASTEXITCODE -eq 0 -and $out) {
-      return ($out -join "`n")
+    try {
+      $out = & $curl.Source -fsSL --connect-timeout 10 --max-time $TimeoutSec --ssl-no-revoke $Url 2>$null
+      if ($LASTEXITCODE -eq 0 -and $out) {
+        return ($out -join "`n")
+      }
+    } catch {
+      # Ignore native curl errors under ErrorActionPreference=Stop
     }
   }
   return $null
@@ -84,9 +89,13 @@ function Invoke-DownloadFile([string]$Url, [string]$OutFile, [int]$TimeoutSec = 
   }
   $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
   if ($curl) {
-    & $curl.Source -fsSL --connect-timeout 10 --max-time $TimeoutSec --ssl-no-revoke -o $OutFile $Url 2>$null
-    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile)) {
-      return $true
+    try {
+      & $curl.Source -fsSL --connect-timeout 10 --max-time $TimeoutSec --ssl-no-revoke -o $OutFile $Url 2>$null
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile)) {
+        return $true
+      }
+    } catch {
+      if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
     }
   }
   return $false
@@ -178,9 +187,11 @@ if (-not $targetVersion) {
 }
 
 $tag = "v$targetVersion"
-$releaseBase = if ($env:CLAVUE_GO_RELEASE_BASE) { $env:CLAVUE_GO_RELEASE_BASE.TrimEnd('/') } else { "$DownloadBase/$tag" }
-$primaryUrl = "$releaseBase/$assetName"
-$sumsUrl = "$releaseBase/SHA256SUMS.txt"
+$customReleaseBase = if ($env:CLAVUE_GO_RELEASE_BASE) { $env:CLAVUE_GO_RELEASE_BASE.TrimEnd('/') } else { '' }
+$officialUrl = "$OfficialDownloadBase/$tag/$assetName"
+$githubUrl = "$DownloadBase/$tag/$assetName"
+$officialSumsUrl = "$OfficialDownloadBase/$tag/SHA256SUMS.txt"
+$githubSumsUrl = "$DownloadBase/$tag/SHA256SUMS.txt"
 
 $feedSha = ''
 $feedUrlMatch = ''
@@ -194,29 +205,60 @@ if ($feedData -and $feedData.latest -and ([string]$feedData.latest.version).Trim
   }
 }
 
+$candidateUrls = New-Object System.Collections.Generic.List[string]
+if ($customReleaseBase) {
+  $candidateUrls.Add("$customReleaseBase/$assetName")
+} else {
+  foreach ($u in @($feedUrlMatch, $officialUrl, $githubUrl)) {
+    if ($u -and -not $candidateUrls.Contains($u)) {
+      $candidateUrls.Add($u)
+    }
+  }
+}
+
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("clavue-install-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 try {
   $staged = Join-Path $tmpDir $assetName
   Write-Step "Downloading $assetName ($targetVersion)..."
-  $downloaded = Invoke-DownloadFile -Url $primaryUrl -OutFile $staged -TimeoutSec 90
-  if (-not $downloaded -and $feedUrlMatch -and $feedUrlMatch -ne $primaryUrl) {
-    $downloaded = Invoke-DownloadFile -Url $feedUrlMatch -OutFile $staged -TimeoutSec 90
+  $downloaded = $false
+  $lastDlError = ''
+  foreach ($url in $candidateUrls) {
+    if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+    if (Invoke-DownloadFile -Url $url -OutFile $staged -TimeoutSec 90) {
+      if (Test-ValidPEBinary $staged) {
+        $downloaded = $true
+        break
+      }
+      Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+      $lastDlError = "Downloaded payload from $url is not a valid Windows PE executable (proxy/HTML response rejected)."
+    } else {
+      $lastDlError = "Failed to download $assetName from $url"
+    }
   }
   if (-not $downloaded) {
-    throw "Failed to download $assetName from $primaryUrl"
-  }
-  if (-not (Test-ValidPEBinary $staged)) {
-    throw "Downloaded payload for $assetName is not a valid Windows PE executable (proxy/HTML response rejected)."
+    throw ($lastDlError ? $lastDlError : "Failed to download $assetName")
   }
 
   $expectedSha = ''
-  $sumsText = Invoke-FetchText -Url $sumsUrl -TimeoutSec 20
-  if ($sumsText) {
-    $expectedSha = Parse-ChecksumForAsset -Body $sumsText -AssetName $assetName
-  }
-  if (-not $expectedSha -and $feedSha) {
+  if (-not $customReleaseBase -and $feedSha) {
     $expectedSha = $feedSha
+  }
+  $sumsCandidates = New-Object System.Collections.Generic.List[string]
+  if ($customReleaseBase) {
+    $sumsCandidates.Add("$customReleaseBase/SHA256SUMS.txt")
+  } else {
+    $sumsCandidates.Add($officialSumsUrl)
+    $sumsCandidates.Add($githubSumsUrl)
+  }
+  if (-not $expectedSha) {
+    foreach ($sUrl in $sumsCandidates) {
+      $sumsText = Invoke-FetchText -Url $sUrl -TimeoutSec 20
+      if ($sumsText) {
+        $expectedSha = Parse-ChecksumForAsset -Body $sumsText -AssetName $assetName
+        if ($expectedSha) { break }
+      }
+    }
   }
   if (-not $expectedSha -and $env:CLAVUE_INSTALL_REQUIRE_CHECKSUM -ne '0') {
     throw "Checksum verification required for $assetName (SHA256SUMS.txt unavailable; set CLAVUE_INSTALL_REQUIRE_CHECKSUM=0 to bypass)."
@@ -248,7 +290,7 @@ try {
       $verOut = & $targetBin --version 2>$null
       if ($verOut -match '\b(\d+\.\d+\.\d+)\b') { $oldVer = $Matches[1] }
     } catch {}
-    $epoch = [int][double]::Parse((Get-Date -UFormat %s))
+    $epoch = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01T00:00:00Z').TotalSeconds
     $backupPath = Join-Path $backupDir "clavue-go-$oldVer-go-$epoch.exe"
     Copy-Item -LiteralPath $targetBin -Destination $backupPath -Force -ErrorAction SilentlyContinue
     Get-ChildItem -LiteralPath $backupDir -Filter 'clavue-go-*' -ErrorAction SilentlyContinue |
@@ -297,8 +339,23 @@ try {
   & $targetBin --version
 
   $npmDir = Join-Path $env:APPDATA 'npm'
+  $shadowPaths = New-Object System.Collections.Generic.List[string]
   if ((Test-Path -LiteralPath (Join-Path $npmDir 'clavue.cmd')) -or (Test-Path -LiteralPath (Join-Path $npmDir 'clavue.ps1'))) {
-    Write-Warn "Legacy npm shim detected in $npmDir. $binDir is now prepended ahead of it in User PATH (open a new terminal, or run: npm uninstall -g clavue-v1)."
+    $shadowPaths.Add($npmDir)
+  }
+  $allCmds = Get-Command clavue, clavue-v1 -All -ErrorAction SilentlyContinue
+  foreach ($cmdInfo in $allCmds) {
+    $src = $cmdInfo.Source
+    if ($src) {
+      $cmdDir = (Split-Path -Parent $src).TrimEnd('\')
+      if ($cmdDir -ine $normBin -and -not $shadowPaths.Contains($src)) {
+        $shadowPaths.Add($src)
+      }
+    }
+  }
+  if ($shadowPaths.Count -gt 0) {
+    $shadowList = $shadowPaths -join ', '
+    Write-Warn "Legacy npm shim detected ($shadowList). $binDir is now prepended ahead of it in User PATH (open a new terminal, or run: npm uninstall -g clavue-v1)."
   }
 } finally {
   if (Test-Path -LiteralPath $tmpDir) {
