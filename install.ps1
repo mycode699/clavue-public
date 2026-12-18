@@ -144,6 +144,99 @@ function Move-WithRetry([string]$Src, [string]$Dst) {
   }
 }
 
+function Test-LegacyClavueNpmShimFile([string]$FilePath) {
+  if (-not (Test-Path -LiteralPath $FilePath)) { return $false }
+  try {
+    $item = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+    if ($item.PSIsContainer -or $item.Length -le 0 -or $item.Length -gt 65536) { return $false }
+    $fs = [System.IO.File]::OpenRead($FilePath)
+    try {
+      $buf = New-Object byte[] 4096
+      $n = $fs.Read($buf, 0, $buf.Length)
+      if ($n -le 0) { return $false }
+      $head = [System.Text.Encoding]::UTF8.GetString($buf, 0, $n)
+      return ($head -match '(?i)(node_modules[\\/]clavue-v1|clavue-v1[\\/]dist[\\/]cli\.js|node_modules[\\/]\.pnpm[\\/]clavue-v1@)')
+    } finally {
+      $fs.Dispose()
+    }
+  } catch {
+    return $false
+  }
+}
+
+function Heal-LegacyNpmShims([string]$TargetBin, [string]$BinDir, [System.Text.Encoding]$Utf8NoBom) {
+  $rawDirs = New-Object System.Collections.Generic.List[string]
+  foreach ($pathStr in @(
+    $env:PATH,
+    [Environment]::GetEnvironmentVariable('Path', 'Machine'),
+    [Environment]::GetEnvironmentVariable('Path', 'User')
+  )) {
+    if ($pathStr) {
+      foreach ($p in ($pathStr -split ';')) {
+        $t = $p.Trim().TrimEnd('\')
+        if ($t) { $rawDirs.Add($t) }
+      }
+    }
+  }
+  if ($env:APPDATA)      { $rawDirs.Add((Join-Path $env:APPDATA 'npm')) }
+  if ($env:LOCALAPPDATA) { $rawDirs.Add((Join-Path $env:LOCALAPPDATA 'pnpm')) }
+  if ($env:USERPROFILE) {
+    $rawDirs.Add((Join-Path $env:USERPROFILE '.bun\bin'))
+    $rawDirs.Add((Join-Path $env:USERPROFILE '.yarn\bin'))
+  }
+  $rawDirs.Add('C:\Program Files\nodejs')
+
+  $normBin = $BinDir.TrimEnd('\')
+  $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  $replaced = New-Object System.Collections.Generic.List[string]
+  $blocked = New-Object System.Collections.Generic.List[string]
+  $aliases = @('clavue', 'clavue-v1', 'clavue-go', 'cla', 'agent', 'bot', 'si', 'ai')
+
+  foreach ($dir in $rawDirs) {
+    $cleanDir = $dir.Trim().TrimEnd('\')
+    if (-not $cleanDir -or ($cleanDir -ieq $normBin)) { continue }
+    if (-not $seen.Add($cleanDir)) { continue }
+    if (-not (Test-Path -LiteralPath $cleanDir)) { continue }
+
+    foreach ($alias in $aliases) {
+      $cmdPath = Join-Path $cleanDir ($alias + '.cmd')
+      $psPath  = Join-Path $cleanDir ($alias + '.ps1')
+      $shPath  = Join-Path $cleanDir $alias
+      $matchedPath = $null
+      foreach ($cand in @($cmdPath, $psPath, $shPath)) {
+        if (Test-LegacyClavueNpmShimFile $cand) {
+          $matchedPath = $cand
+          break
+        }
+      }
+      if (-not $matchedPath) { continue }
+
+      try {
+        $cmdBody = "@echo off`r`n`"$TargetBin`" %*`r`n"
+        [System.IO.File]::WriteAllText($cmdPath, $cmdBody, $Utf8NoBom)
+        $psTarget = $TargetBin.Replace('"', '`"')
+        $psBody = "& `"$psTarget`" @args`r`nexit `$LASTEXITCODE`r`n"
+        [System.IO.File]::WriteAllText($psPath, $psBody, $Utf8NoBom)
+        $shTarget = $TargetBin.Replace('\', '/')
+        $shBody = "#!/usr/bin/env sh`nexec `"$shTarget`" `"`$@`"`n"
+        [System.IO.File]::WriteAllText($shPath, $shBody, $Utf8NoBom)
+        $replaced.Add($matchedPath)
+      } catch {
+        $blocked.Add($matchedPath)
+      }
+    }
+  }
+
+  if ($replaced.Count -gt 0) {
+    Write-Ok ("Replaced legacy npm shims with native clavue-go: " + ($replaced -join ', '))
+  }
+  if ($blocked.Count -gt 0) {
+    Write-Warn ("HIGH RISK: Legacy clavue-v1 npm shim(s) could not be overwritten without Administrator permission: " + ($blocked -join ', '))
+    Write-Warn "Running a legacy < 2.3.1 npm shim (e.g. 2.1.4) will overwrite ~/.clavue/bin/clavue-go.exe back to the old version!"
+    Write-Warn "Remove it from an elevated terminal: npm uninstall -g clavue-v1"
+  }
+}
+
 $arch = Get-ClavueGoArch
 $assetName = "clavue-go-windows-$arch.exe"
 
@@ -216,108 +309,129 @@ if ($customReleaseBase) {
   }
 }
 
+$clavueHome = if ($env:CLAVUE_HOME) { $env:CLAVUE_HOME } else { Join-Path $env:USERPROFILE '.clavue' }
+$binDir = if ($InstallDir) { $InstallDir } else { Join-Path $clavueHome 'bin' }
+New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+$targetBin = Join-Path $binDir 'clavue-go.exe'
+
+$isAutoLatest = (-not $Version) -or ($Version.Trim().TrimStart('v', 'V') -eq 'latest')
+$effectiveVersion = $targetVersion
+$skipDownload = $false
+if ($isAutoLatest -and (Test-Path -LiteralPath $targetBin)) {
+  try {
+    $existingOut = & $targetBin --version 2>$null
+    if ($existingOut -match '\b(\d+\.\d+\.\d+)\b') {
+      $existingVer = $Matches[1]
+      if ([version]$existingVer -gt [version]$targetVersion) {
+        Write-Warn "Already at newer clavue-go $existingVer (remote $targetVersion); skipping downgrade."
+        $effectiveVersion = $existingVer
+        $skipDownload = $true
+      }
+    }
+  } catch {}
+}
+
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("clavue-install-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 try {
-  $staged = Join-Path $tmpDir $assetName
-  Write-Step "Downloading $assetName ($targetVersion)..."
-  $downloaded = $false
-  $lastDlError = ''
-  foreach ($url in $candidateUrls) {
-    if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
-    if (Invoke-DownloadFile -Url $url -OutFile $staged -TimeoutSec 90) {
-      if (Test-ValidPEBinary $staged) {
-        $downloaded = $true
-        break
+  if (-not $skipDownload) {
+    $staged = Join-Path $tmpDir $assetName
+    Write-Step "Downloading $assetName ($targetVersion)..."
+    $downloaded = $false
+    $lastDlError = ''
+    foreach ($url in $candidateUrls) {
+      if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+      if (Invoke-DownloadFile -Url $url -OutFile $staged -TimeoutSec 90) {
+        if (Test-ValidPEBinary $staged) {
+          $downloaded = $true
+          break
+        }
+        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+        $lastDlError = "Downloaded payload from $url is not a valid Windows PE executable (proxy/HTML response rejected)."
+      } else {
+        $lastDlError = "Failed to download $assetName from $url"
       }
-      Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-      $lastDlError = "Downloaded payload from $url is not a valid Windows PE executable (proxy/HTML response rejected)."
+    }
+    if (-not $downloaded) {
+      if ($lastDlError) { throw $lastDlError } else { throw "Failed to download $assetName" }
+    }
+
+    $expectedSha = ''
+    if (-not $customReleaseBase -and $feedSha) {
+      $expectedSha = $feedSha
+    }
+    $sumsCandidates = New-Object System.Collections.Generic.List[string]
+    if ($customReleaseBase) {
+      $sumsCandidates.Add("$customReleaseBase/SHA256SUMS.txt")
     } else {
-      $lastDlError = "Failed to download $assetName from $url"
+      $sumsCandidates.Add($officialSumsUrl)
+      $sumsCandidates.Add($githubSumsUrl)
     }
-  }
-  if (-not $downloaded) {
-    throw ($lastDlError ? $lastDlError : "Failed to download $assetName")
-  }
-
-  $expectedSha = ''
-  if (-not $customReleaseBase -and $feedSha) {
-    $expectedSha = $feedSha
-  }
-  $sumsCandidates = New-Object System.Collections.Generic.List[string]
-  if ($customReleaseBase) {
-    $sumsCandidates.Add("$customReleaseBase/SHA256SUMS.txt")
-  } else {
-    $sumsCandidates.Add($officialSumsUrl)
-    $sumsCandidates.Add($githubSumsUrl)
-  }
-  if (-not $expectedSha) {
-    foreach ($sUrl in $sumsCandidates) {
-      $sumsText = Invoke-FetchText -Url $sUrl -TimeoutSec 20
-      if ($sumsText) {
-        $expectedSha = Parse-ChecksumForAsset -Body $sumsText -AssetName $assetName
-        if ($expectedSha) { break }
+    if (-not $expectedSha) {
+      foreach ($sUrl in $sumsCandidates) {
+        $sumsText = Invoke-FetchText -Url $sUrl -TimeoutSec 20
+        if ($sumsText) {
+          $expectedSha = Parse-ChecksumForAsset -Body $sumsText -AssetName $assetName
+          if ($expectedSha) { break }
+        }
       }
     }
-  }
-  if (-not $expectedSha -and $env:CLAVUE_INSTALL_REQUIRE_CHECKSUM -ne '0') {
-    throw "Checksum verification required for $assetName (SHA256SUMS.txt unavailable; set CLAVUE_INSTALL_REQUIRE_CHECKSUM=0 to bypass)."
-  }
-  if ($expectedSha) {
-    $actualSha = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualSha -ne $expectedSha) {
-      throw "SHA-256 mismatch for $assetName (expected $expectedSha, got $actualSha)"
+    if (-not $expectedSha -and $env:CLAVUE_INSTALL_REQUIRE_CHECKSUM -ne '0') {
+      throw "Checksum verification required for $assetName (SHA256SUMS.txt unavailable; set CLAVUE_INSTALL_REQUIRE_CHECKSUM=0 to bypass)."
     }
-    Write-Ok "Verified SHA-256 checksum ($actualSha)"
-  }
+    if ($expectedSha) {
+      $actualSha = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($actualSha -ne $expectedSha) {
+        throw "SHA-256 mismatch for $assetName (expected $expectedSha, got $actualSha)"
+      }
+      Write-Ok "Verified SHA-256 checksum ($actualSha)"
+    }
 
-  $clavueHome = if ($env:CLAVUE_HOME) { $env:CLAVUE_HOME } else { Join-Path $env:USERPROFILE '.clavue' }
-  $binDir = if ($InstallDir) { $InstallDir } else { Join-Path $clavueHome 'bin' }
-  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-  $targetBin = Join-Path $binDir 'clavue-go.exe'
+    # Sweep leftover .old-* displaced binaries
+    Get-ChildItem -LiteralPath $binDir -Filter 'clavue-go.exe.old-*' -ErrorAction SilentlyContinue | ForEach-Object {
+      Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+    }
 
-  # Sweep leftover .old-* displaced binaries
-  Get-ChildItem -LiteralPath $binDir -Filter 'clavue-go.exe.old-*' -ErrorAction SilentlyContinue | ForEach-Object {
-    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
-  }
-
-  # Backup existing binary (keep newest 3)
-  if (Test-Path -LiteralPath $targetBin) {
-    $backupDir = Join-Path $clavueHome 'backups'
-    New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-    $oldVer = 'prev'
-    try {
-      $verOut = & $targetBin --version 2>$null
-      if ($verOut -match '\b(\d+\.\d+\.\d+)\b') { $oldVer = $Matches[1] }
-    } catch {}
-    $epoch = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01T00:00:00Z').TotalSeconds
-    $backupPath = Join-Path $backupDir "clavue-go-$oldVer-go-$epoch.exe"
-    Copy-Item -LiteralPath $targetBin -Destination $backupPath -Force -ErrorAction SilentlyContinue
-    Get-ChildItem -LiteralPath $backupDir -Filter 'clavue-go-*' -ErrorAction SilentlyContinue |
-      Sort-Object LastWriteTime -Descending |
-      Select-Object -Skip 3 |
-      Remove-Item -Force -ErrorAction SilentlyContinue
-  }
-
-  $tmpTarget = Join-Path $binDir ("clavue-go.exe.tmp-" + $PID)
-  Copy-Item -LiteralPath $staged -Destination $tmpTarget -Force
-  try {
-    Move-WithRetry -Src $tmpTarget -Dst $targetBin
-  } catch {
+    # Backup existing binary (keep newest 3)
     if (Test-Path -LiteralPath $targetBin) {
-      $displaced = "$targetBin.old-$PID"
-      Move-WithRetry -Src $targetBin -Dst $displaced
-      Move-WithRetry -Src $tmpTarget -Dst $targetBin
-      Remove-Item -LiteralPath $displaced -Force -ErrorAction SilentlyContinue
-    } else {
-      throw
+      $backupDir = Join-Path $clavueHome 'backups'
+      New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+      $oldVer = 'prev'
+      try {
+        $verOut = & $targetBin --version 2>$null
+        if ($verOut -match '\b(\d+\.\d+\.\d+)\b') { $oldVer = $Matches[1] }
+      } catch {}
+      $epoch = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01T00:00:00Z').TotalSeconds
+      $backupPath = Join-Path $backupDir "clavue-go-$oldVer-go-$epoch.exe"
+      Copy-Item -LiteralPath $targetBin -Destination $backupPath -Force -ErrorAction SilentlyContinue
+      Get-ChildItem -LiteralPath $backupDir -Filter 'clavue-go-*' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip 3 |
+        Remove-Item -Force -ErrorAction SilentlyContinue
     }
-  }
 
-  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-  [System.IO.File]::WriteAllText((Join-Path $binDir '.clavue-go-version'), "$targetVersion`n", $utf8NoBom)
-  $pinFile = Join-Path $binDir '.clavue-go-pinned'
-  if (Test-Path -LiteralPath $pinFile) { Remove-Item -LiteralPath $pinFile -Force -ErrorAction SilentlyContinue }
+    $tmpTarget = Join-Path $binDir ("clavue-go.exe.tmp-" + $PID)
+    Copy-Item -LiteralPath $staged -Destination $tmpTarget -Force
+    try {
+      Move-WithRetry -Src $tmpTarget -Dst $targetBin
+    } catch {
+      if (Test-Path -LiteralPath $targetBin) {
+        $displaced = "$targetBin.old-$PID"
+        Move-WithRetry -Src $targetBin -Dst $displaced
+        Move-WithRetry -Src $tmpTarget -Dst $targetBin
+        Remove-Item -LiteralPath $displaced -Force -ErrorAction SilentlyContinue
+      } else {
+        throw
+      }
+    }
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $binDir '.clavue-go-version'), "$targetVersion`n", $utf8NoBom)
+    $pinFile = Join-Path $binDir '.clavue-go-pinned'
+    if (Test-Path -LiteralPath $pinFile) { Remove-Item -LiteralPath $pinFile -Force -ErrorAction SilentlyContinue }
+  } else {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  }
 
   & $targetBin install-links --dir $binDir --target $targetBin | Out-Null
 
@@ -334,14 +448,18 @@ try {
   $procParts = @($env:PATH -split ';' | Where-Object { $_ -and ($_.Trim().TrimEnd('\') -ine $normBin) })
   $env:PATH = (@($binDir) + $procParts) -join ';'
 
-  Write-Ok "Installed native clavue-go $targetVersion -> $targetBin"
+  Heal-LegacyNpmShims -TargetBin $targetBin -BinDir $binDir -Utf8NoBom $utf8NoBom
+
+  Write-Ok "Installed native clavue-go $effectiveVersion -> $targetBin"
   Write-Ok "Aliases ready (.cmd + .ps1): cla, clavue, clavue-v1, clavue-go, agent, bot, si, ai"
   & $targetBin --version
 
   $npmDir = Join-Path $env:APPDATA 'npm'
   $shadowPaths = New-Object System.Collections.Generic.List[string]
   if ((Test-Path -LiteralPath (Join-Path $npmDir 'clavue.cmd')) -or (Test-Path -LiteralPath (Join-Path $npmDir 'clavue.ps1'))) {
-    $shadowPaths.Add($npmDir)
+    if (Test-LegacyClavueNpmShimFile (Join-Path $npmDir 'clavue.cmd')) {
+      $shadowPaths.Add($npmDir)
+    }
   }
   $allCmds = Get-Command clavue, clavue-v1 -All -ErrorAction SilentlyContinue
   foreach ($cmdInfo in $allCmds) {
@@ -355,7 +473,7 @@ try {
   }
   if ($shadowPaths.Count -gt 0) {
     $shadowList = $shadowPaths -join ', '
-    Write-Warn "Legacy npm shim detected ($shadowList). $binDir is now prepended ahead of it in User PATH (open a new terminal, or run: npm uninstall -g clavue-v1)."
+    Write-Warn "Shadowing clavue entry detected ($shadowList). $binDir is now prepended ahead of it in User PATH (open a new terminal, or run: npm uninstall -g clavue-v1)."
   }
 } finally {
   if (Test-Path -LiteralPath $tmpDir) {
