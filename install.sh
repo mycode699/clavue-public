@@ -121,7 +121,7 @@ resolve_version() {
   fi
 
   local feed_json="" feed_ver=""
-  feed_json="$(curl -fsSL --connect-timeout 10 --max-time 12 "$FEED_URL" 2>/dev/null || true)"
+  feed_json="$(curl -fsSL --connect-timeout 4 --max-time 6 "$FEED_URL" 2>/dev/null || true)"
   if [[ -n "$feed_json" ]]; then
     if command -v python3 >/dev/null 2>&1; then
       feed_ver="$(printf '%s' "$feed_json" | python3 -c '
@@ -136,13 +136,9 @@ if v: print(v)
       feed_ver="$(printf '%s' "$feed_json" | grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' | head -n 1 | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/' || true)"
     fi
   fi
-  if [[ -n "$feed_ver" ]]; then
-    printf '%s\n' "$feed_ver"
-    return 0
-  fi
 
   local rel_json="" api_ver=""
-  rel_json="$(curl -fsSL --connect-timeout 10 --max-time 12 "${PUBLIC_API}?per_page=20" 2>/dev/null || true)"
+  rel_json="$(curl -fsSL --connect-timeout 4 --max-time 6 "${PUBLIC_API}?per_page=20" 2>/dev/null || true)"
   if [[ -n "$rel_json" ]]; then
     if command -v python3 >/dev/null 2>&1; then
       api_ver="$(printf '%s' "$rel_json" | python3 -c '
@@ -165,6 +161,19 @@ if best: print(best[1])
     if [[ -z "$api_ver" ]]; then
       api_ver="$(printf '%s' "$rel_json" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v([1-7]|[1-9][0-9]+)\.[0-9]+\.[0-9]+"' | sed -E 's/.*"v([^"]+)".*/\1/' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)"
     fi
+  fi
+
+  if [[ -n "$feed_ver" && -n "$api_ver" ]]; then
+    if semver_gt "$api_ver" "$feed_ver"; then
+      printf '%s\n' "$api_ver"
+    else
+      printf '%s\n' "$feed_ver"
+    fi
+    return 0
+  fi
+  if [[ -n "$feed_ver" ]]; then
+    printf '%s\n' "$feed_ver"
+    return 0
   fi
   if [[ -n "$api_ver" ]]; then
     printf '%s\n' "$api_ver"
