@@ -73,7 +73,13 @@ need_cmd() {
 }
 
 extract_semver() {
-  printf '%s\n' "$1" | sed -nE 's/.*[vV]?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n 1
+  printf '%s\n' "$1" | awk '{
+    gsub(/\(go\/go[0-9][^)]*\)/, "")
+    if (match($0, /[0-9]+\.[0-9]+\.[0-9]+/)) {
+      print substr($0, RSTART, RLENGTH)
+      exit
+    }
+  }'
 }
 
 semver_gt() {
@@ -424,10 +430,11 @@ main() {
     local official_base="${OFFICIAL_DOWNLOAD_BASE}/${tag}"
     local github_base="${PUBLIC_DOWNLOAD_BASE}/${tag}"
 
-    local tmp_dir
+    local tmp_dir staged_target
     tmp_dir="$(mktemp -d)"
+    staged_target="${target_bin}.tmp.$$"
     # shellcheck disable=SC2064
-    trap "rm -rf \"$tmp_dir\"" EXIT
+    trap "rm -rf \"$tmp_dir\" \"$staged_target\"" EXIT
     local staged="${tmp_dir}/${asset}"
     local sums_file="${tmp_dir}/SHA256SUMS.txt"
 
@@ -515,11 +522,18 @@ for item in (data or {}).get("targets") or []:
     if [[ -n "$expected" ]]; then
       local actual
       actual="$(compute_sha256 "$staged")"
-      if [[ -n "$actual" && "$actual" != "$expected" ]]; then
+      if [[ -z "$actual" ]]; then
+        if [[ "${CLAVUE_INSTALL_REQUIRE_CHECKSUM:-1}" != "0" ]]; then
+          log_err "Checksum verification required for ${asset}, but no SHA-256 tool (shasum/sha256sum/openssl) is available (set CLAVUE_INSTALL_REQUIRE_CHECKSUM=0 to bypass)"
+          exit 1
+        fi
+        log_warn "Skipping SHA-256 verification: no SHA-256 tool available (CLAVUE_INSTALL_REQUIRE_CHECKSUM=0)"
+      elif [[ "$actual" != "$expected" ]]; then
         log_err "SHA-256 mismatch for ${asset} (expected ${expected}, got ${actual})"
         exit 1
+      else
+        log_ok "Verified SHA-256 checksum (${actual})"
       fi
-      [[ -n "$actual" ]] && log_ok "Verified SHA-256 checksum (${actual})"
     fi
 
     if [[ -f "$target_bin" ]]; then
@@ -527,16 +541,17 @@ for item in (data or {}).get("targets") or []:
       old_ver="$(extract_semver "$("$target_bin" --version 2>/dev/null || true)")"
       mkdir -p "$backup_dir"
       cp -f "$target_bin" "${backup_dir}/clavue-go-${old_ver:-prev}-go-$(date +%s)${bin_ext}" 2>/dev/null || true
-      local _bk _idx=0
-      for _bk in $(ls -1t "${backup_dir}"/clavue-go-* 2>/dev/null || true); do
+      local _bk="" _idx=0
+      while IFS= read -r _bk; do
+        [[ -n "$_bk" && -e "$_bk" ]] || continue
         _idx=$((_idx + 1))
         if [[ "$_idx" -gt 3 ]]; then rm -f "$_bk" 2>/dev/null || true; fi
-      done
+      done < <(ls -1t "${backup_dir}"/clavue-go-* 2>/dev/null || true)
     fi
 
     chmod 0755 "$staged" 2>/dev/null || true
-    mv -f "$staged" "${target_bin}.tmp"
-    mv -f "${target_bin}.tmp" "$target_bin"
+    mv -f "$staged" "$staged_target"
+    mv -f "$staged_target" "$target_bin"
     printf '%s\n' "$version" > "${clavue_bin_dir}/.clavue-go-version"
     rm -f "${clavue_bin_dir}/.clavue-go-pinned"
   fi
