@@ -303,6 +303,9 @@ heal_shadowing_aliases() {
     fi
 
     for name in clavue clavue-v1 clavue-go cla agent bot si ai; do
+      if [[ "$name" == "agent" && ( "${CLAVUE_NO_AGENT_ALIAS:-}" == "1" || "${CLAVUE_NO_AGENT_ALIAS:-}" == "true" ) ]]; then
+        continue
+      fi
       cand="${dir}/${name}"
       [[ -e "$cand" || -L "$cand" ]] || continue
 
